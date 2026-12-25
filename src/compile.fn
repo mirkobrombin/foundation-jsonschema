@@ -1,0 +1,455 @@
+package jsonschema
+
+import jsontree
+import octets
+import regex
+import std.format
+import std.text
+import uri
+import vec
+
+// The keywords in the order they are checked in. Their places from 1 up name
+// them from here on.
+fn keywords() [36]String {
+    [
+        "$ref", "$dynamicRef", "type", "enum", "const", "multipleOf",
+        "maximum", "exclusiveMaximum", "minimum", "exclusiveMinimum",
+        "maxLength", "minLength", "pattern", "maxItems", "minItems",
+        "uniqueItems", "maxProperties", "minProperties", "required",
+        "dependentRequired", "format", "properties", "patternProperties",
+        "additionalProperties", "propertyNames", "dependentSchemas",
+        "prefixItems", "items", "contains", "allOf", "anyOf", "oneOf",
+        "not", "if", "unevaluatedProperties", "unevaluatedItems"
+    ]
+}
+
+// Returns the keyword of a number.
+fn keyword(code u64) String {
+    const names = keywords()
+    text.Copy(names[usize.From(code) - 1])
+}
+
+struct pending {
+    number usize
+    target String
+    dynamic bool
+}
+
+// Reads schemas. All of them become the values of one list, so that one number
+// names any place in them.
+struct reader {
+    tree jsontree.Document
+    nodes vec.Vec<jsontree.Node>
+    // Holds for each value the place of its keywords among the rules, plus
+    // one: their count, and then a keyword and the place of its value in turn.
+    starts vec.Words
+    rules vec.Words
+    // Holds for each value the place that its reference leads to, the resource
+    // that it belongs to and its expression, each plus one.
+    links vec.Words
+    resources vec.Words
+    patterns vec.Words
+    bases vec.Vec<String>
+    places vec.Map<usize>
+    // Holds the places of dynamic anchors by resource and name.
+    dynamic vec.Map<usize>
+    regexes vec.Vec<regex.Regex>
+    waiting vec.Vec<pending>
+    wrong String
+
+    fn fail(&self, reason String) void {
+        if self.wrong == "" {
+            self.wrong = text.Copy(reason)
+        }
+    }
+
+    fn keep(&self, node jsontree.Node) usize {
+        self.nodes.Push(node)
+        self.nodes.Len() - 1
+    }
+
+    fn base(self, resource usize) String {
+        const base = self.bases.At(resource, fn(value String) String {
+            text.Copy(value)
+        }) else {
+            return ""
+        }
+        base
+    }
+
+    fn string(self, node jsontree.Node, name String) Option<String> {
+        const field = self.tree.Field(node, name) else {
+            return .None
+        }
+        self.tree.AsString(field)
+    }
+
+    fn resolve(&self, base String, link String) String {
+        const from = uri.Parse(base) else reason {
+            self.fail("\"" + base + "\": " + reason)
+            return ""
+        }
+        const to = uri.Parse(link) else reason {
+            self.fail("\"" + link + "\": " + reason)
+            return ""
+        }
+        from.Resolve(to).Text()
+    }
+
+    // Starts a resource, which has an address of its own.
+    fn resource(&self, address String, node jsontree.Node) usize {
+        const place = self.keep(node)
+        const base = partBefore(address)
+        if !self.places.Has(base) {
+            discard self.places.Set(text.Copy(base), place)
+        }
+        self.bases.Push($base)
+        self.bases.Len() - 1
+    }
+
+    // Reads a schema with all those inside it.
+    fn schema(&self, node jsontree.Node, from usize) void {
+        const number = node.Number()
+        if self.resources.At(number) != 0 return
+        const kind = self.tree.Kind(node)
+        if kind != .Map && kind != .Bool {
+            self.fail("a schema must be a map or a boolean")
+            return
+        }
+        var resource = from
+        match self.string(node, "$id") {
+            Some(id): {
+                const base = self.base(from)
+                const address = self.resolve(base, id)
+                resource = self.resource(address, node)
+            }
+            None: {}
+        }
+        self.resources.Set(number, u64.From(resource) + 1)
+        self.anchors(node, resource)
+        self.reference(node, "$ref", resource)
+        self.reference(node, "$dynamicRef", resource)
+        self.keywords(node, resource)
+    }
+
+    fn anchors(&self, node jsontree.Node, resource usize) void {
+        const base = self.base(resource)
+        match self.string(node, "$anchor") {
+            Some(name): {
+                const place = self.keep(node)
+                discard self.places.Set(base + "#" + name, place)
+            }
+            None: {}
+        }
+        match self.string(node, "$dynamicAnchor") {
+            Some(name): {
+                const place = self.keep(node)
+                discard self.places.Set(base + "#" + name, place)
+                discard self.dynamic.Set(dynamicName(resource, name), place)
+            }
+            None: {}
+        }
+    }
+
+    fn reference(
+        &self,
+        node jsontree.Node,
+        name String,
+        resource usize
+    ) void {
+        const link = self.string(node, name) else {
+            return
+        }
+        const base = self.base(resource)
+        const target = self.resolve(base, link)
+        self.waiting.Push(pending {
+            number = node.Number()
+            target = target
+            dynamic = name == "$dynamicRef"
+        })
+    }
+
+    // Lists the keywords of a schema in the order they are checked in.
+    fn keywords(&self, node jsontree.Node, resource usize) void {
+        if self.tree.Kind(node) != .Map return
+        var found = vec.NewWords()
+        found.Resize(37, 0)
+        const names = keywords()
+        for index, name in names {
+            const value = self.tree.Field(node, name) else {
+                continue
+            }
+            const place = self.keep(value)
+            found.Set(index + 1, u64.From(place) + 1)
+        }
+        self.starts.Set(node.Number(), u64.From(self.rules.Len()) + 1)
+        const start = self.rules.Len()
+        self.rules.Push(0)
+        var code usize = 1
+        while code < found.Len() {
+            if found.At(code) > 0 {
+                self.rules.Push(u64.From(code))
+                self.rules.Push(found.At(code) - 1)
+                self.rules.Set(start, self.rules.At(start) + 1)
+            }
+            code += 1
+        }
+        self.inner(node, resource)
+        self.expressions(node)
+    }
+
+    fn inner(&self, node jsontree.Node, resource usize) void {
+        const singles = [
+            "additionalProperties", "unevaluatedProperties", "items",
+            "unevaluatedItems", "contains", "propertyNames", "not", "if",
+            "then", "else", "contentSchema"
+        ]
+        for name in singles {
+            const value = self.tree.Field(node, name) else {
+                continue
+            }
+            self.schema(value, resource)
+        }
+        const groups = [
+            "allOf", "anyOf", "oneOf", "prefixItems", "properties",
+            "patternProperties", "dependentSchemas", "$defs", "definitions"
+        ]
+        for name in groups {
+            const group = self.tree.Field(node, name) else {
+                continue
+            }
+            const all = valuesOf(self.tree, group)
+            all.Each(
+                fn(at usize, value jsontree.Node) void capture(
+                    &self,
+                    resource
+                ) {
+                    self.schema(value, resource)
+                }
+            )
+        }
+    }
+
+    fn expressions(&self, node jsontree.Node) void {
+        match self.tree.Field(node, "pattern") {
+            Some(value): {
+                match self.tree.AsString(value) {
+                    Some(source): self.expression(value, source)
+                    None: {}
+                }
+            }
+            None: {}
+        }
+        const group = self.tree.Field(node, "patternProperties") else {
+            return
+        }
+        const names = namesOf(self.tree, group)
+        names.Each(
+            fn(at usize, name String) void capture(&self, group) {
+                const value = self.tree.Field(group, name) else {
+                    return
+                }
+                self.expression(value, name)
+            }
+        )
+    }
+
+    fn expression(&self, node jsontree.Node, source String) void {
+        const found = regex.Compile(source) else reason {
+            self.fail("expression \"" + source + "\": " + reason)
+            return
+        }
+        self.regexes.Push($found)
+        self.patterns.Set(node.Number(), u64.From(self.regexes.Len()))
+    }
+
+    // Follows every reference, and reads the schemas that only they lead to.
+    fn follow(&self) void {
+        while self.wrong == "" {
+            const next = self.waiting.Pop() else {
+                return
+            }
+            const place = self.find(next.target) else {
+                self.fail("nothing is at \"" + next.target + "\"")
+                return
+            }
+            var link = u64.From(place) + 1
+            if next.dynamic {
+                // References of both kinds can stand in one schema.
+                link = link << 32
+            }
+            const before = self.links.At(next.number)
+            self.links.Set(next.number, before | link)
+        }
+    }
+
+    fn find(&self, target String) Option<usize> {
+        const base = partBefore(target)
+        const fragment = partAfter(target)
+        const start = self.places.At(base, same) else {
+            return .None
+        }
+        const root = self.nodes.At(start, sameNode) else {
+            return .None
+        }
+        if fragment != "" && !text.StartsWith(fragment, "/") {
+            // The schema may call itself by another address.
+            const mine = usize.From(self.resources.At(root.Number()) - 1)
+            return self.places.At(self.base(mine) + "#" + fragment, same)
+        }
+        self.walk(root, fragment)
+    }
+
+    // Follows a pointer from the start of a resource.
+    fn walk(&self, root jsontree.Node, pointer String) Option<usize> {
+        const data = octets.FromText(pointer)
+        var node = root
+        var resource = self.resources.At(root.Number())
+        var at usize = 1
+        while at < data.Len() + 1 && !data.IsEmpty() {
+            var end = data.Len()
+            match data.Find(47, at) {
+                Some(slash): {
+                    end = slash
+                }
+                None: {}
+            }
+            const key = tokenOf(data.Part(at, end))
+            const next = childOf(self.tree, node, key) else {
+                return .None
+            }
+            node = next
+            const mine = self.resources.At(node.Number())
+            if mine != 0 {
+                resource = mine
+            }
+            at = end + 1
+        }
+        if resource == 0 return .None
+        self.schema(node, usize.From(resource - 1))
+        .Some(self.keep(node))
+    }
+}
+
+fn same(value usize) usize {
+    value
+}
+
+fn sameNode(value jsontree.Node) jsontree.Node {
+    value
+}
+
+fn dynamicName(resource usize, name String) String {
+    format.Usize(resource) + "#" + name
+}
+
+fn partBefore(address String) String {
+    const at = text.Find(address, "#") else {
+        return text.Copy(address)
+    }
+    const part = text.Slice(address, 0, at) else {
+        return ""
+    }
+    part
+}
+
+// Returns the fragment of an address without its escapes.
+fn partAfter(address String) String {
+    const at = text.Find(address, "#") else {
+        return ""
+    }
+    const part = text.Slice(address, at + 1, text.ByteLen(address)) else {
+        return ""
+    }
+    const plain = uri.Decode(part) else {
+        return part
+    }
+    plain
+}
+
+// Returns a part of a pointer without its escapes.
+fn tokenOf(part octets.Octets) String {
+    var out = octets.New()
+    var at usize = 0
+    while at < part.Len() {
+        var code = part.At(at)
+        if code == 126 && at + 1 < part.Len() {
+            at += 1
+            const next = part.At(at)
+            code = 47 if next == 49 else 126
+        }
+        out.Push(code)
+        at += 1
+    }
+    const token = out.Text() else {
+        return ""
+    }
+    token
+}
+
+fn childOf(
+    tree jsontree.Document,
+    node jsontree.Node,
+    key String
+) Option<jsontree.Node> {
+    if tree.Kind(node) != .List return tree.Field(node, key)
+    var place usize = 0
+    while place < tree.Len(node) {
+        if format.Usize(place) == key return tree.Item(node, place)
+        place += 1
+    }
+    .None
+}
+
+// Returns the values of a list or a map.
+fn valuesOf(
+    tree jsontree.Document,
+    node jsontree.Node
+) vec.Vec<jsontree.Node> {
+    var out = vec.New<jsontree.Node>()
+    tree.Each(node, fn(value jsontree.Node) void capture(&out) {
+        out.Push(value)
+    })
+    tree.EachField(
+        node,
+        fn(name String, value jsontree.Node) void capture(&out) {
+            out.Push(value)
+        }
+    )
+    out
+}
+
+fn namesOf(tree jsontree.Document, node jsontree.Node) vec.Vec<String> {
+    var out = vec.New<String>()
+    tree.EachField(
+        node,
+        fn(name String, value jsontree.Node) void capture(&out) {
+            out.Push(text.Copy(name))
+        }
+    )
+    out
+}
+
+fn zeros(count usize) vec.Words {
+    var out = vec.NewWords()
+    out.Resize(count, 0)
+    out
+}
+
+fn newReader($tree jsontree.Document, count usize) reader {
+    reader {
+        tree = tree
+        nodes = vec.New<jsontree.Node>()
+        starts = zeros(count)
+        rules = vec.NewWords()
+        links = zeros(count)
+        resources = zeros(count)
+        patterns = zeros(count)
+        bases = vec.New<String>()
+        places = vec.NewMap<usize>()
+        dynamic = vec.NewMap<usize>()
+        regexes = vec.New<regex.Regex>()
+        waiting = vec.New<pending>()
+        wrong = ""
+    }
+}

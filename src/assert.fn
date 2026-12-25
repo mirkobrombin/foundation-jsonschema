@@ -1,0 +1,411 @@
+package jsonschema
+
+import decimal
+import jsontree
+import octets
+import std.format
+import std.parse
+import std.text
+import vec
+
+// Checks one keyword that looks only at the value itself. Returns what is
+// wrong, or an empty text.
+fn asserted(
+    schema Schema,
+    code u64,
+    rule jsontree.Node,
+    document jsontree.Document,
+    value jsontree.Node
+) String {
+    if groupOf(code) == .String {
+        const held = document.AsString(value) else {
+            return ""
+        }
+        return stringFault(schema, code, rule, held)
+    }
+    plainFault(schema.tree, code, rule, document, value)
+}
+
+fn plainFault(
+    tree jsontree.Document,
+    code u64,
+    rule jsontree.Node,
+    document jsontree.Document,
+    value jsontree.Node
+) String {
+    if code == 3 return typeFault(tree, rule, document, value)
+    if code < 6 return choiceFault(tree, code, rule, document, value)
+    const kind = document.Kind(value)
+    if code < 11 {
+        if kind != .Integer && kind != .Float return ""
+        return numberFault(tree, code, rule, document, value)
+    }
+    if groupOf(code) != kind return ""
+    if code < 17 return listFault(tree, code, rule, document, value)
+    mapFault(tree, code, rule, document, value)
+}
+
+// Returns the kind of values that a keyword is about.
+fn groupOf(code u64) jsontree.Kind {
+    if code < 11 return .Float
+    if code < 14 || code == 21 return .String
+    if code < 17 return .List
+    .Map
+}
+
+fn kindName(kind jsontree.Kind) String {
+    match kind {
+        Null: "null"
+        Bool: "boolean"
+        Integer: "integer"
+        Float: "number"
+        String: "string"
+        List: "array"
+        Map: "object"
+    }
+}
+
+fn isType(
+    name String,
+    document jsontree.Document,
+    value jsontree.Node
+) bool {
+    const mine = kindName(document.Kind(value))
+    if mine == name return true
+    if name == "number" return mine == "integer"
+    name == "integer" && mine == "number" && isWhole(document.Raw(value))
+}
+
+fn typeFault(
+    tree jsontree.Document,
+    rule jsontree.Node,
+    document jsontree.Document,
+    value jsontree.Node
+) String {
+    var wanted = ""
+    if tree.Kind(rule) == .String {
+        const name = stringOf(tree.AsString(rule))
+        if isType(name, document, value) return ""
+        wanted = name
+    }
+    var at usize = 0
+    while at < tree.Len(rule) && tree.Kind(rule) == .List {
+        const name = stringOf(tree.AsString(itemOf(tree, rule, at)))
+        if isType(name, document, value) return ""
+        if at > 0 {
+            wanted += " or "
+        }
+        wanted += name
+        at += 1
+    }
+    "is of type " + kindName(document.Kind(value)) + " and not " + wanted
+}
+
+fn choiceFault(
+    tree jsontree.Document,
+    code u64,
+    rule jsontree.Node,
+    document jsontree.Document,
+    value jsontree.Node
+) String {
+    if code == 5 {
+        if tree.Same(rule, document, value) return ""
+        return "is not the one value that is allowed"
+    }
+    var at usize = 0
+    while at < tree.Len(rule) {
+        if tree.Same(itemOf(tree, rule, at), document, value) return ""
+        at += 1
+    }
+    "is none of the values that are allowed"
+}
+
+// Returns the power of ten that a number is written with.
+fn powerOf(raw String) i64 {
+    const data = octets.FromText(raw)
+    var at usize = 0
+    while at < data.Len() && (data.At(at) | 32) != 101 {
+        at += 1
+    }
+    if at == data.Len() return 0
+    at += 1
+    const isNegative = data.At(at) == 45
+    var power i64 = 0
+    while at < data.Len() {
+        const code = data.At(at)
+        at += 1
+        if code >= 48 && code <= 57 && power < 1000000 {
+            power = power * 10 + octets.Signed(code) - 48
+        }
+    }
+    - power if isNegative else power
+}
+
+// Reads a number whole. Powers of ten beyond 4000 give nothing, so that a short
+// document cannot ask for a lot of work.
+fn numberOf(raw String) Option<decimal.Decimal> {
+    const power = powerOf(raw)
+    if power > 4000 || power < -4000 return .None
+    decimal.Parse(raw)
+}
+
+fn isWhole(raw String) bool {
+    const number = numberOf(raw) else {
+        return powerOf(raw) > 0
+    }
+    const least = number.Trim()
+    least.Places() == 0
+}
+
+fn countOf(tree jsontree.Document, node jsontree.Node) usize {
+    const most u64 = 4611686018427387904
+    const raw = tree.Raw(node)
+    const number = numberOf(raw) else {
+        return usize.From(most)
+    }
+    const least = number.Trim()
+    const count = parse.U64(least.Text()) else {
+        return usize.From(most)
+    }
+    usize.From(count)
+}
+
+fn numberFault(
+    tree jsontree.Document,
+    code u64,
+    rule jsontree.Node,
+    document jsontree.Document,
+    value jsontree.Node
+) String {
+    const raw = tree.Raw(rule)
+    const limit = numberOf(raw) else {
+        return "cannot be compared with " + raw
+    }
+    const mine = document.Raw(value)
+    const number = numberOf(mine) else {
+        return "is too large or too small to compare"
+    }
+    if code == 6 {
+        const rest = number.Rest(limit)
+        if rest.IsZero() return ""
+        return "is not a multiple of " + raw
+    }
+    const order = number.Compare(limit)
+    if code == 7 && order > 0 return "is more than " + raw
+    if code == 8 && order >= 0 return "is not less than " + raw
+    if code == 9 && order < 0 return "is less than " + raw
+    if code == 10 && order <= 0 return "is not more than " + raw
+    ""
+}
+
+// Counts the code points of a text.
+fn signsIn(value String) usize {
+    const data = octets.FromText(value)
+    var count usize = 0
+    var at usize = 0
+    while at < data.Len() {
+        if (data.At(at) & 192) != 128 {
+            count += 1
+        }
+        at += 1
+    }
+    count
+}
+
+fn stringFault(
+    schema Schema,
+    code u64,
+    rule jsontree.Node,
+    value String
+) String {
+    if code == 13 {
+        if matches(schema, rule, value) return ""
+        return "does not match the expression " + schema.tree.Raw(rule)
+    }
+    if code == 21 {
+        const name = stringOf(schema.tree.AsString(rule))
+        if isFormat(name, value) return ""
+        return "is not of the format " + name
+    }
+    const count = signsIn(value)
+    const limit = countOf(schema.tree, rule)
+    if code == 11 && count > limit {
+        return "is longer than " + format.Usize(limit) + " signs"
+    }
+    if code == 12 && count < limit {
+        return "is shorter than " + format.Usize(limit) + " signs"
+    }
+    ""
+}
+
+fn listFault(
+    tree jsontree.Document,
+    code u64,
+    rule jsontree.Node,
+    document jsontree.Document,
+    value jsontree.Node
+) String {
+    if code == 16 {
+        if !boolOf(tree.AsBool(rule)) return ""
+        return twiceIn(document, value)
+    }
+    const count = document.Len(value)
+    const limit = countOf(tree, rule)
+    if code == 14 && count > limit {
+        return "has more than " + format.Usize(limit) + " values"
+    }
+    if code == 15 && count < limit {
+        return "has fewer than " + format.Usize(limit) + " values"
+    }
+    ""
+}
+
+// Returns a text that values which are the same share, and most others do not.
+fn keyOf(document jsontree.Document, node jsontree.Node) String {
+    match document.Kind(node) {
+        Null: "n"
+        Bool: document.Raw(node)
+        String: "s" + stringOf(document.AsString(node))
+        List: "l" + format.Usize(document.Len(node))
+        Map: "m" + format.Usize(document.Len(node))
+        Integer: numberKey(document.Raw(node))
+        Float: numberKey(document.Raw(node))
+    }
+}
+
+fn numberKey(raw String) String {
+    const number = numberOf(raw) else {
+        return "huge"
+    }
+    const least = number.Trim()
+    const out = least.Text()
+    if out == "-0" return "0"
+    out
+}
+
+// Finds two values of a list that are the same. Only those with the same key
+// are compared.
+fn twiceIn(document jsontree.Document, list jsontree.Node) String {
+    var seen = vec.NewMap<vec.Words>()
+    var out = ""
+    var at usize = 0
+    while at < document.Len(list) {
+        const node = itemOf(document, list, at)
+        const key = keyOf(document, node)
+        const place = u64.From(at)
+        at += 1
+        if !seen.Has(key) {
+            var words = vec.NewWords()
+            words.Push(place)
+            discard seen.Set($key, $words)
+            continue
+        }
+        discard seen.Edit(
+            key,
+            fn(&words vec.Words) void capture(
+                document,
+                list,
+                node,
+                place,
+                &out
+            ) {
+                const found = sameIn(document, list, node, words)
+                if found != "" {
+                    out = "has the same value at " + found + " and " +
+                        format.U64(place)
+                }
+                words.Push(place)
+            }
+        )
+        if out != "" return out
+    }
+    ""
+}
+
+fn sameIn(
+    document jsontree.Document,
+    list jsontree.Node,
+    node jsontree.Node,
+    places vec.Words
+) String {
+    var at usize = 0
+    while at < places.Len() {
+        const other = itemOf(document, list, usize.From(places.At(at)))
+        if document.Same(node, document, other) {
+            return format.U64(places.At(at))
+        }
+        at += 1
+    }
+    ""
+}
+
+fn mapFault(
+    tree jsontree.Document,
+    code u64,
+    rule jsontree.Node,
+    document jsontree.Document,
+    value jsontree.Node
+) String {
+    if code == 19 return missingIn(tree, rule, document, value)
+    if code == 20 {
+        var out = ""
+        tree.EachField(
+            rule,
+            fn(name String, list jsontree.Node) void capture(
+                tree,
+                document,
+                value,
+                &out
+            ) {
+                if out == "" && document.Field(value, name).IsSome() {
+                    out = missingIn(tree, list, document, value)
+                }
+            }
+        )
+        return out
+    }
+    const count = document.Len(value)
+    const limit = countOf(tree, rule)
+    if code == 17 && count > limit {
+        return "has more than " + format.Usize(limit) + " keys"
+    }
+    if code == 18 && count < limit {
+        return "has fewer than " + format.Usize(limit) + " keys"
+    }
+    ""
+}
+
+fn missingIn(
+    tree jsontree.Document,
+    list jsontree.Node,
+    document jsontree.Document,
+    value jsontree.Node
+) String {
+    var out = vec.NewText()
+    var at usize = 0
+    while at < tree.Len(list) {
+        const name = stringOf(tree.AsString(itemOf(tree, list, at)))
+        at += 1
+        if document.Field(value, name).IsSome() {
+            continue
+        }
+        const isFirst = out.Len() == 0
+        out.Add("misses " if isFirst else ", ")
+        out.Add("\"" + name + "\"")
+    }
+    out.Take()
+}
+
+fn stringOf(value Option<String>) String {
+    match value {
+        Some(held): text.Copy(held)
+        None: ""
+    }
+}
+
+fn boolOf(value Option<bool>) bool {
+    match value {
+        Some(held): held
+        None: false
+    }
+}

@@ -1,0 +1,761 @@
+package jsonschema
+
+import jsontree
+import octets
+import regex
+import std.format
+import std.text
+import vec
+
+// A value that is checked, with its place and what is known about it.
+struct subject {
+    // Holds what the schemas looked at, for each value of a list or a map: 1
+    // for any schema, plus 2 for the keywords next to each other.
+    marks vec.Words
+    place String
+}
+
+// One check of a document.
+struct run {
+    quiet bool
+    problems vec.Vec<Problem>
+    // Holds the resources that led here, the first one first.
+    scope vec.Words
+    // Counts the schemas since the last step into the document.
+    still i32
+    // Tells that a schema leads back to itself without an end.
+    lost bool
+    asserts bool
+    formats bool
+
+    fn problem(
+        &self,
+        place String,
+        rule String,
+        reason String
+    ) bool {
+        if !self.quiet {
+            self.problems.Push(Problem {
+                Place = text.Copy(place)
+                Rule = text.Copy(rule)
+                Reason = text.Copy(reason)
+            })
+        }
+        false
+    }
+
+    // Checks a value and forgets what was looked at.
+    fn check(
+        &self,
+        schema Schema,
+        node jsontree.Node,
+        document jsontree.Document,
+        value jsontree.Node,
+        place String
+    ) bool {
+        const still = replace self.still with 0
+        var subject = subject {
+            marks = zeros(document.Len(value))
+            place = text.Copy(place)
+        }
+        const out = self.enter(schema, node, document, value, &subject)
+        self.still = still
+        out
+    }
+
+    // Checks a value with one more schema.
+    fn enter(
+        &self,
+        schema Schema,
+        node jsontree.Node,
+        document jsontree.Document,
+        value jsontree.Node,
+        &subject subject
+    ) bool {
+        if self.lost return false
+        if schema.tree.Kind(node) == .Bool {
+            if boolOf(schema.tree.AsBool(node)) return true
+            return self.problem(subject.place, "false", "nothing may be here")
+        }
+        if self.still > 200 {
+            self.quiet = false
+            self.lost = true
+            return self.problem(
+                subject.place,
+                "$ref",
+                "the schema leads back to itself"
+            )
+        }
+        self.still += 1
+        const resource = schema.resources.At(node.Number())
+        self.scope.Push(resource)
+        const out = self.keywords(schema, node, document, value, &subject)
+        discard self.scope.Pop()
+        self.still -= 1
+        out
+    }
+
+    fn keywords(
+        &self,
+        schema Schema,
+        node jsontree.Node,
+        document jsontree.Document,
+        value jsontree.Node,
+        &subject subject
+    ) bool {
+        const start = schema.starts.At(node.Number())
+        if start == 0 return true
+        const first = usize.From(start)
+        var left = usize.From(schema.rules.At(first - 1))
+        var at = first
+        var mine = newSubject(subject)
+        var out = true
+        while left > 0 {
+            const code = schema.rules.At(at)
+            const rule = schema.node(schema.rules.At(at + 1))
+            at += 2
+            left -= 1
+            const right = self.keyword(
+                schema,
+                node,
+                code,
+                rule,
+                document,
+                value,
+                &mine
+            )
+            if !right {
+                out = false
+                if self.quiet return false
+            }
+        }
+        if out {
+            merge(&subject.marks, mine.marks)
+        }
+        out
+    }
+
+    fn keyword(
+        &self,
+        schema Schema,
+        node jsontree.Node,
+        code u64,
+        rule jsontree.Node,
+        document jsontree.Document,
+        value jsontree.Node,
+        &subject subject
+    ) bool {
+        if code < 3 {
+            return self.reference(
+                schema,
+                node,
+                code,
+                document,
+                value,
+                &subject
+            )
+        }
+        if code < 22 {
+            return self.assertion(
+                schema,
+                code,
+                rule,
+                document,
+                value,
+                subject.place
+            )
+        }
+        self.apply(schema, node, code, rule, document, value, &subject)
+    }
+
+    fn reference(
+        &self,
+        schema Schema,
+        node jsontree.Node,
+        code u64,
+        document jsontree.Document,
+        value jsontree.Node,
+        &subject subject
+    ) bool {
+        const link = schema.links.At(node.Number())
+        if code == 1 {
+            const target = schema.node((link & 0xFFFFFFFF) - 1)
+            return self.enter(schema, target, document, value, &subject)
+        }
+        var target = schema.node((link >> 32) - 1)
+        match self.outermost(schema, node, target) {
+            Some(place): {
+                target = schema.node(place)
+            }
+            None: {}
+        }
+        self.enter(schema, target, document, value, &subject)
+    }
+
+    // Finds the first resource on the way here that has the same dynamic
+    // anchor as the target of a dynamic reference.
+    fn outermost(
+        self,
+        schema Schema,
+        node jsontree.Node,
+        target jsontree.Node
+    ) Option<u64> {
+        const written = fieldString(schema.tree, node, "$dynamicRef")
+        const name = partAfter(written)
+        if name == "" return .None
+        if fieldString(schema.tree, target, "$dynamicAnchor") != name {
+            return .None
+        }
+        var at usize = 0
+        while at < self.scope.Len() {
+            const resource = self.scope.At(at)
+            at += 1
+            if resource == 0 {
+                continue
+            }
+            const key = dynamicName(usize.From(resource - 1), name)
+            match schema.dynamic.At(key, same) {
+                Some(place): {
+                    return .Some(u64.From(place))
+                }
+                None: {}
+            }
+        }
+        .None
+    }
+
+    fn assertion(
+        &self,
+        schema Schema,
+        code u64,
+        rule jsontree.Node,
+        document jsontree.Document,
+        value jsontree.Node,
+        place String
+    ) bool {
+        if code < 21 && !self.asserts return true
+        if code == 21 && !self.formats return true
+        const wrong = asserted(schema, code, rule, document, value)
+        if wrong == "" return true
+        self.problem(place, keyword(code), wrong)
+    }
+
+    fn apply(
+        &self,
+        schema Schema,
+        node jsontree.Node,
+        code u64,
+        rule jsontree.Node,
+        document jsontree.Document,
+        value jsontree.Node,
+        &subject subject
+    ) bool {
+        const kind = document.Kind(value)
+        if code < 27 || code == 35 {
+            if kind != .Map return true
+            return self.map(schema, code, rule, document, value, &subject)
+        }
+        if code < 30 || code == 36 {
+            if kind != .List return true
+            return self.list(
+                schema,
+                node,
+                code,
+                rule,
+                document,
+                value,
+                &subject
+            )
+        }
+        if code == 30 {
+            return self.all(schema, rule, document, value, &subject)
+        }
+        if code < 33 {
+            return self.some(
+                schema,
+                rule,
+                code == 32,
+                document,
+                value,
+                &subject
+            )
+        }
+        self.condition(schema, node, code, rule, document, value, &subject)
+    }
+
+    fn all(
+        &self,
+        schema Schema,
+        rule jsontree.Node,
+        document jsontree.Document,
+        value jsontree.Node,
+        &subject subject
+    ) bool {
+        var out = true
+        var at usize = 0
+        while at < schema.tree.Len(rule) {
+            const inner = itemOf(schema.tree, rule, at)
+            if !self.enter(schema, inner, document, value, &subject) {
+                out = false
+                if self.quiet return false
+            }
+            at += 1
+        }
+        out
+    }
+
+    // Checks whether at least one schema fits, or exactly one.
+    fn some(
+        &self,
+        schema Schema,
+        rule jsontree.Node,
+        exact bool,
+        document jsontree.Document,
+        value jsontree.Node,
+        &subject subject
+    ) bool {
+        const quiet = replace self.quiet with true
+        var fits = 0
+        var at usize = 0
+        while at < schema.tree.Len(rule) {
+            const inner = itemOf(schema.tree, rule, at)
+            if self.enter(schema, inner, document, value, &subject) {
+                fits += 1
+            }
+            at += 1
+            if fits == 1 && !exact && !schema.tracks {
+                break
+            }
+        }
+        self.quiet = quiet
+        const name = "oneOf" if exact else "anyOf"
+        if fits == 0 {
+            return self.problem(
+                subject.place,
+                name,
+                "none of the possible schemas fits"
+            )
+        }
+        if exact && fits > 1 {
+            return self.problem(
+                subject.place,
+                name,
+                "more than one of the possible schemas fits"
+            )
+        }
+        true
+    }
+
+    fn condition(
+        &self,
+        schema Schema,
+        node jsontree.Node,
+        code u64,
+        rule jsontree.Node,
+        document jsontree.Document,
+        value jsontree.Node,
+        &subject subject
+    ) bool {
+        const quiet = replace self.quiet with true
+        var other = newSubject(subject)
+        const fits = self.enter(schema, rule, document, value, &other)
+        self.quiet = quiet
+        if code == 33 {
+            if !fits return true
+            return self.problem(
+                subject.place,
+                "not",
+                "the schema fits that must not"
+            )
+        }
+        if fits {
+            merge(&subject.marks, other.marks)
+        }
+        const name = "then" if fits else "else"
+        const next = schema.tree.Field(node, name) else {
+            return true
+        }
+        self.enter(schema, next, document, value, &subject)
+    }
+
+    fn map(
+        &self,
+        schema Schema,
+        code u64,
+        rule jsontree.Node,
+        document jsontree.Document,
+        value jsontree.Node,
+        &subject subject
+    ) bool {
+        if code == 26 {
+            return self.dependents(schema, rule, document, value, &subject)
+        }
+        var out = true
+        var at usize = 0
+        document.EachField(
+            value,
+            fn(name String, field jsontree.Node) void capture(
+                &self,
+                schema,
+                code,
+                rule,
+                document,
+                &subject,
+                &out,
+                &at
+            ) {
+                const place = at
+                at += 1
+                if !out && self.quiet return
+                if !self.field(
+                    schema,
+                    code,
+                    rule,
+                    document,
+                    name,
+                    field,
+                    place,
+                    &subject
+                ) {
+                    out = false
+                }
+            }
+        )
+        out
+    }
+
+    // Checks one value of a map with a keyword.
+    fn field(
+        &self,
+        schema Schema,
+        code u64,
+        rule jsontree.Node,
+        document jsontree.Document,
+        name String,
+        value jsontree.Node,
+        at usize,
+        &subject subject
+    ) bool {
+        const place = self.below(subject.place, name)
+        if code == 25 return self.name(schema, rule, name, place)
+        if code == 23 {
+            return self.patterns(
+                schema,
+                rule,
+                document,
+                name,
+                value,
+                at,
+                place,
+                &subject
+            )
+        }
+        var inner = rule
+        if code == 22 {
+            const found = schema.tree.Field(rule, name) else {
+                return true
+            }
+            inner = found
+        }
+        const marks = subject.marks.At(at)
+        if code == 24 && marks > 1 return true
+        if code == 35 && marks > 0 return true
+        subject.marks.Set(at, marks | (1 if code == 35 else 3))
+        if isNothing(schema.tree, inner) {
+            return self.unexpected(code, place)
+        }
+        self.check(schema, inner, document, value, place)
+    }
+
+    fn name(
+        &self,
+        schema Schema,
+        rule jsontree.Node,
+        name String,
+        place String
+    ) bool {
+        var into = jsontree.NewWriter()
+        into.String(name)
+        const written = into.Finish() else {
+            return true
+        }
+        const document = jsontree.Parse(written) else {
+            return true
+        }
+        self.check(schema, rule, document, document.Root(), place)
+    }
+
+    fn patterns(
+        &self,
+        schema Schema,
+        rule jsontree.Node,
+        document jsontree.Document,
+        name String,
+        value jsontree.Node,
+        at usize,
+        place String,
+        &subject subject
+    ) bool {
+        var out = true
+        const all = valuesOf(schema.tree, rule)
+        all.Each(fn(index usize, inner jsontree.Node) void capture(
+                &self,
+                schema,
+                document,
+                name,
+                value,
+                at,
+                place,
+                &subject,
+                &out
+            ) {
+                if !matches(schema, inner, name) return
+                subject.marks.Set(at, subject.marks.At(at) | 3)
+                if !self.check(schema, inner, document, value, place) {
+                    out = false
+                }
+            })
+        out
+    }
+
+    fn dependents(
+        &self,
+        schema Schema,
+        rule jsontree.Node,
+        document jsontree.Document,
+        value jsontree.Node,
+        &subject subject
+    ) bool {
+        var out = true
+        const names = namesOf(schema.tree, rule)
+        names.Each(fn(at usize, name String) void capture(
+                &self,
+                schema,
+                rule,
+                document,
+                value,
+                &subject,
+                &out
+            ) {
+                if document.Field(value, name).IsNone() return
+                const inner = schema.tree.Field(rule, name) else {
+                    return
+                }
+                if !self.enter(schema, inner, document, value, &subject) {
+                    out = false
+                }
+            })
+        out
+    }
+
+    fn list(
+        &self,
+        schema Schema,
+        node jsontree.Node,
+        code u64,
+        rule jsontree.Node,
+        document jsontree.Document,
+        value jsontree.Node,
+        &subject subject
+    ) bool {
+        if code == 29 {
+            return self.contains(
+                schema,
+                node,
+                rule,
+                document,
+                value,
+                &subject
+            )
+        }
+        var out = true
+        var at usize = 0
+        while at < document.Len(value) {
+            const marks = subject.marks.At(at)
+            const place = at
+            at += 1
+            const isDone = (code == 28 && marks > 1) ||
+                (code == 36 && marks > 0)
+            const isPast = code == 27 && place >= schema.tree.Len(rule)
+            if isDone || isPast {
+                continue
+            }
+            var inner = rule
+            if code == 27 {
+                inner = itemOf(schema.tree, rule, place)
+            }
+            subject.marks.Set(place, marks | (1 if code == 36 else 3))
+            const item = itemOf(document, value, place)
+            const path = self.below(subject.place, format.Usize(place))
+            var right = false
+            if isNothing(schema.tree, inner) {
+                right = self.unexpected(code, path)
+            } else {
+                right = self.check(schema, inner, document, item, path)
+            }
+            if !right {
+                out = false
+                if self.quiet return false
+            }
+        }
+        out
+    }
+
+    fn unexpected(&self, code u64, place String) bool {
+        self.problem(place, keyword(code), "is not expected here")
+    }
+
+    fn contains(
+        &self,
+        schema Schema,
+        node jsontree.Node,
+        rule jsontree.Node,
+        document jsontree.Document,
+        value jsontree.Node,
+        &subject subject
+    ) bool {
+        const quiet = replace self.quiet with true
+        var fits usize = 0
+        var at usize = 0
+        while at < document.Len(value) {
+            const item = itemOf(document, value, at)
+            if self.check(schema, rule, document, item, "") {
+                fits += 1
+                subject.marks.Set(at, subject.marks.At(at) | 1)
+            }
+            at += 1
+        }
+        self.quiet = quiet
+        var least usize = 1
+        var most = fits
+        if self.asserts {
+            least = countIn(schema, node, "minContains", 1)
+            most = countIn(schema, node, "maxContains", fits)
+        }
+        if fits < least {
+            return self.problem(
+                subject.place,
+                "contains",
+                "too few values of the list fit the schema"
+            )
+        }
+        if fits > most {
+            return self.problem(
+                subject.place,
+                "maxContains",
+                "too many values of the list fit the schema"
+            )
+        }
+        true
+    }
+
+    // Returns the place of a value inside another one, when it is needed.
+    fn below(self, place String, name String) String {
+        if self.quiet return ""
+        text.Copy(place) + "/" + token(name)
+    }
+}
+
+fn newRun(quiet bool, asserts bool, formats bool) run {
+    run {
+        quiet = quiet
+        problems = vec.New<Problem>()
+        scope = vec.NewWords()
+        still = 0
+        lost = false
+        asserts = asserts
+        formats = formats
+    }
+}
+
+// Tells whether a schema is `false`, which fits nothing.
+fn isNothing(tree jsontree.Document, node jsontree.Node) bool {
+    tree.Kind(node) == .Bool && !boolOf(tree.AsBool(node))
+}
+
+fn newSubject(from subject) subject {
+    subject {
+        marks = zeros(from.marks.Len())
+        place = text.Copy(from.place)
+    }
+}
+
+// Adds what other schemas looked at.
+fn merge(&into vec.Words, from vec.Words) void {
+    var at usize = 0
+    while at < from.Len() {
+        if from.At(at) != 0 {
+            into.Set(at, into.At(at) | 1)
+        }
+        at += 1
+    }
+}
+
+fn itemOf(
+    document jsontree.Document,
+    node jsontree.Node,
+    at usize
+) jsontree.Node {
+    const out = document.Item(node, at) else {
+        panic("place past the end of a list")
+    }
+    out
+}
+
+fn fieldString(
+    tree jsontree.Document,
+    node jsontree.Node,
+    name String
+) String {
+    const field = tree.Field(node, name) else {
+        return ""
+    }
+    const value = tree.AsString(field) else {
+        return ""
+    }
+    value
+}
+
+// Returns a count that a schema holds, or another one when it does not.
+fn countIn(
+    schema Schema,
+    node jsontree.Node,
+    name String,
+    other usize
+) usize {
+    const field = schema.tree.Field(node, name) else {
+        return other
+    }
+    countOf(schema.tree, field)
+}
+
+fn matches(schema Schema, node jsontree.Node, value String) bool {
+    const place = schema.patterns.At(node.Number())
+    if place == 0 return false
+    var out = false
+    discard schema.regexes.Visit(
+        usize.From(place - 1),
+        fn(found regex.Regex) void capture(value, &out) {
+            out = found.IsMatch(value)
+        }
+    )
+    out
+}
+
+// Writes a key as a part of a JSON pointer.
+fn token(name String) String {
+    const data = octets.FromText(name)
+    var out = octets.New()
+    var at usize = 0
+    while at < data.Len() {
+        const code = data.At(at)
+        at += 1
+        if code != 126 && code != 47 {
+            out.Push(code)
+            continue
+        }
+        out.Push(126)
+        out.Push(48 if code == 126 else 49)
+    }
+    stringOf(out.Text())
+}

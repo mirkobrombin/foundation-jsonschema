@@ -1,0 +1,336 @@
+package jsonschema
+
+import datetime
+import octets
+import regex
+import std.text
+import uri
+
+fn isFormat(name String, value String) bool {
+    if text.StartsWith(name, "uri") || text.StartsWith(name, "iri") {
+        return isLink(name, value)
+    }
+    if text.EndsWith(name, "json-pointer") return isPointer(name, value)
+    if name == "ipv4" return isFour(octets.FromText(value))
+    if name == "ipv6" return isSix(value)
+    if name == "uuid" return isUUID(octets.FromText(value))
+    if name == "email" return isMail(octets.FromText(value))
+    if name == "hostname" return isHost(octets.FromText(value))
+    isOther(name, value)
+}
+
+fn isOther(name String, value String) bool {
+    if name == "regex" return isExpression(value)
+    if name == "date-time" {
+        return !text.Contains(value, " ") && isStamp(value)
+    }
+    if name == "date" {
+        return text.ByteLen(value) == 10 && isStamp(value + "T00:00:00Z")
+    }
+    if name == "time" return isStamp("2000-01-01T" + value)
+    if name == "duration" return isDuration(octets.FromText(value))
+    true
+}
+
+fn isExpression(value String) bool {
+    match regex.Compile(value) {
+        Ok(expression): true
+        Err(reason): false
+    }
+}
+
+fn isStamp(value String) bool {
+    match datetime.ParseRFC3339(value) {
+        Ok(stamp): true
+        Err(reason): false
+    }
+}
+
+fn isDigit(code u64) bool {
+    code >= 48 && code <= 57
+}
+
+fn isLetter(code u64) bool {
+    const small = code | 32
+    small >= 97 && small <= 122 && code < 128
+}
+
+fn isHex(code u64) bool {
+    const small = code | 32
+    isDigit(code) || (small >= 97 && small <= 102)
+}
+
+fn isLink(name String, value String) bool {
+    var plain = text.Copy(value)
+    if text.StartsWith(name, "iri") {
+        plain = withoutSigns(value)
+    } else {
+        if signsIn(value) != octets.FromText(value).Len() return false
+    }
+    const link = uri.Parse(plain) else {
+        return false
+    }
+    if text.EndsWith(name, "-reference") return true
+    if name != "uri" && name != "iri" return true
+    link.IsWhole()
+}
+
+// Puts a letter in place of each sign that an IRI allows and a URI does not,
+// and a blank in place of those that neither allows.
+fn withoutSigns(value String) String {
+    const data = octets.FromText(value)
+    var out = octets.New()
+    var part u64 = 0
+    var at usize = 0
+    const scheme = schemeEnd(data)
+    while at < data.Len() {
+        const code = data.At(at)
+        if code < 128 {
+            if code == 63 && part == 0 {
+                part = 1
+            }
+            if code == 35 {
+                part = 2
+            }
+            out.Push(code)
+            at += 1
+            continue
+        }
+        const size = sizeOfSign(code)
+        const isRight = at >= scheme &&
+            (part == 1 || !isPrivate(data.Big(at, size)))
+        out.Push(97 if isRight else 32)
+        at += size
+    }
+    const plain = out.Text() else {
+        return " "
+    }
+    plain
+}
+
+fn sizeOfSign(code u64) usize {
+    if code >= 240 return 4
+    if code >= 224 return 3
+    2
+}
+
+// Tells whether the bytes of a sign are those of one for private use.
+fn isPrivate(sign u64) bool {
+    if sign >= 0xEE8080 && sign <= 0xEFA3BF return true
+    sign >= 0xF3B08080
+}
+
+fn schemeEnd(data octets.Octets) usize {
+    var at usize = 0
+    while at < data.Len() {
+        const code = data.At(at)
+        if code == 58 return at
+        if code == 47 || code == 63 || code == 35 return 0
+        at += 1
+    }
+    0
+}
+
+fn isPointer(name String, value String) bool {
+    const data = octets.FromText(value)
+    var at usize = 0
+    if name == "relative-json-pointer" {
+        while at < data.Len() && isDigit(data.At(at)) {
+            at += 1
+        }
+        if at == 0 || (at > 1 && data.At(0) == 48) return false
+        if at + 1 == data.Len() && data.At(at) == 35 return true
+    }
+    at == data.Len() || (data.At(at) == 47 && hasEscapes(data))
+}
+
+// Tells whether a zero or a one follows each tilde.
+fn hasEscapes(data octets.Octets) bool {
+    var at usize = 0
+    while at < data.Len() {
+        const code = data.At(at)
+        at += 1
+        if code != 126 {
+            continue
+        }
+        if at == data.Len() || (data.At(at) & 254) != 48 return false
+    }
+    true
+}
+
+fn isFour(data octets.Octets) bool {
+    var dots = 0
+    var digits = 0
+    var number u64 = 0
+    var at usize = 0
+    while at < data.Len() {
+        const code = data.At(at)
+        at += 1
+        if code == 46 && digits > 0 {
+            dots += 1
+            digits = 0
+            number = 0
+            continue
+        }
+        if !isDigit(code) || (digits > 0 && number == 0) return false
+        number = number * 10 + code - 48
+        digits += 1
+        if number > 255 return false
+    }
+    dots == 3 && digits > 0
+}
+
+fn isSix(value String) bool {
+    const data = octets.FromText(value)
+    var at usize = 0
+    while at < data.Len() {
+        const code = data.At(at)
+        if !isHex(code) && code != 58 && code != 46 return false
+        at += 1
+    }
+    match uri.Parse("x://[" + value + "]") {
+        Ok(address): true
+        Err(reason): false
+    }
+}
+
+fn isUUID(data octets.Octets) bool {
+    if data.Len() != 36 return false
+    var at usize = 0
+    while at < 36 {
+        const isDash = at == 8 || at == 13 || at == 18 || at == 23
+        const code = data.At(at)
+        if isDash && code != 45 return false
+        if !isDash && !isHex(code) return false
+        at += 1
+    }
+    true
+}
+
+// Checks labels of letters, digits and dashes between dots.
+fn isHost(data octets.Octets) bool {
+    if data.Len() > 253 return false
+    var size = 0
+    var before u64 = 45
+    var at usize = 0
+    while at < data.Len() {
+        const code = data.At(at)
+        at += 1
+        if code == 46 {
+            if size == 0 || before == 45 return false
+            size = 0
+            before = 45
+            continue
+        }
+        if code == 45 && size == 0 return false
+        if !isLetter(code) && !isDigit(code) && code != 45 return false
+        size += 1
+        if size > 63 return false
+        before = code
+    }
+    size > 0 && before != 45
+}
+
+fn isMail(data octets.Octets) bool {
+    var at = data.Len()
+    while at > 0 && data.At(at - 1) != 64 {
+        at -= 1
+    }
+    if at < 2 return false
+    const local = data.Part(0, at - 1)
+    const domain = data.Part(at, data.Len())
+    if domain.Len() > 2 && domain.At(0) == 91 {
+        if domain.At(domain.Len() - 1) != 93 return false
+        if !isLiteral(domain.Part(1, domain.Len() - 1)) return false
+    } else {
+        if !isHost(domain) return false
+    }
+    if local.At(0) == 34 return isQuoted(local)
+    isAtoms(local)
+}
+
+fn isLiteral(data octets.Octets) bool {
+    if isFour(data) return true
+    if data.Len() < 6 || data.At(4) != 58 || data.At(3) != 54 return false
+    // This is `ipv` with letters of any case.
+    if (data.Big(0, 3) | 0x202020) != 0x697076 return false
+    isSix(stringOf(data.Part(5, data.Len()).Text()))
+}
+
+fn isQuoted(data octets.Octets) bool {
+    const last = data.Len() - 1
+    if last == 0 || data.At(last) != 34 return false
+    var at usize = 1
+    while at < last {
+        var code = data.At(at)
+        if code == 34 return false
+        if code == 92 {
+            at += 1
+            if at == last return false
+            code = data.At(at)
+        }
+        if code < 32 || code > 126 return false
+        at += 1
+    }
+    true
+}
+
+fn isAtoms(data octets.Octets) bool {
+    const signs = octets.FromText("!#$%&'*+-/=?^_`{|}~")
+    var before u64 = 46
+    var at usize = 0
+    while at < data.Len() {
+        const code = data.At(at)
+        at += 1
+        if code == 46 {
+            if before == 46 return false
+            before = 46
+            continue
+        }
+        const isOther = signs.Find(code, 0).IsSome()
+        if !isLetter(code) && !isDigit(code) && !isOther return false
+        before = code
+    }
+    before != 46
+}
+
+// Checks a duration such as `P1Y2M3DT4H5M6S` or `P2W`. Units may be left out at
+// both ends, but not between others.
+fn isDuration(data octets.Octets) bool {
+    const last = data.Len()
+    if last < 3 || data.At(0) != 80 return false
+    if data.At(last - 1) == 87 return unitsAt(data, 1, last, "W")
+    const split = data.Find(84, 0) else {
+        return unitsAt(data, 1, last, "YMD")
+    }
+    if split > 1 && !unitsAt(data, 1, split, "YMD") return false
+    unitsAt(data, split + 1, last, "HMS")
+}
+
+// Checks numbers that are each before the next one of some units.
+fn unitsAt(
+    data octets.Octets,
+    start usize,
+    end usize,
+    names String
+) bool {
+    const units = octets.FromText(names)
+    var next usize = 0
+    var digits = 0
+    var at = start
+    while at < end {
+        const code = data.At(at)
+        at += 1
+        if isDigit(code) {
+            digits += 1
+            continue
+        }
+        const unit = units.Find(code, next) else {
+            return false
+        }
+        if digits == 0 || (next > 0 && unit != next) return false
+        next = unit + 1
+        digits = 0
+    }
+    next > 0 && digits == 0
+}

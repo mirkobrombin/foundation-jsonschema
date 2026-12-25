@@ -1,0 +1,248 @@
+package jsonschema
+
+import jsontree
+import regex
+import std.text
+import vec
+
+// What is wrong with a value.
+struct Problem {
+    // Holds the place of the value as a JSON pointer, such as `/users/0/age`.
+    // The whole document is the empty text.
+    Place String
+    // Holds the keyword of the schema that the value breaks.
+    Rule String
+    // Tells what is wrong, for people.
+    Reason String
+}
+
+// A schema that was read once and can check many documents.
+struct Schema {
+    tree jsontree.Document
+    nodes vec.Vec<jsontree.Node>
+    starts vec.Words
+    rules vec.Words
+    links vec.Words
+    resources vec.Words
+    patterns vec.Words
+    dynamic vec.Map<usize>
+    regexes vec.Vec<regex.Regex>
+    root jsontree.Node
+    // Tells whether the schema asks for what others left out, which costs some
+    // time to remember.
+    tracks bool
+    // Tells whether the keywords of the validation vocabulary count.
+    asserts bool
+    formats bool
+
+    // Tells whether a document is as the schema wants it. This is faster than
+    // to list what is wrong.
+    fn IsValid(self, document jsontree.Document) bool {
+        var run = newRun(true, self.asserts, self.formats)
+        const root = document.Root()
+        run.check(self, self.root, document, root, "") && !run.lost
+    }
+
+    // Lists what is wrong with a document. The list is empty for one that is
+    // right.
+    fn Check(self, document jsontree.Document) vec.Vec<Problem> {
+        var run = newRun(false, self.asserts, self.formats)
+        discard run.check(self, self.root, document, document.Root(), "")
+        const problems = replace run.problems with vec.New<Problem>()
+        problems
+    }
+
+    fn node(self, place u64) jsontree.Node {
+        const found = self.nodes.At(usize.From(place), sameNode) else {
+            panic("place of another schema")
+        }
+        found
+    }
+}
+
+struct source {
+    address String
+    text String
+}
+
+// Schemas that refer to each other by their addresses.
+struct Set {
+    sources vec.Vec<source>
+    formats bool
+
+    // Adds a schema under the address that others know it by. The error tells
+    // the line and the column when it is not JSON.
+    fn Add(&self, address String, schema String) Result<void, String> {
+        const document = jsontree.Parse(schema) else reason {
+            return .Err(reason)
+        }
+        self.sources.Push(source {
+            address = text.Copy(address)
+            text = document.Text()
+        })
+        .Ok()
+    }
+
+    // Makes `format` count, which only describes values otherwise. The formats
+    // are `date-time`, `date`, `time`, `duration`, `email`, `hostname`, `ipv4`,
+    // `ipv6`, `uri`, `uri-reference`, `iri`, `iri-reference`, `uuid`,
+    // `json-pointer`, `relative-json-pointer` and `regex`. Others are ignored.
+    fn CheckFormats(&self) void {
+        self.formats = true
+    }
+
+    // Reads the schema that documents are checked with. It must be right
+    // itself, and everything that it refers to must be in the set.
+    fn Compile(self, schema String) Result<Schema, String> {
+        const main = jsontree.Parse(schema) else reason {
+            return .Err(reason)
+        }
+        const written = main.Text()
+        const meta = metaSchemas()
+        var all = vec.NewText()
+        all.Add("[" + written)
+        self.sources.Each(fn(at usize, source source) void capture(&all) {
+            all.Add(",")
+            all.Add(source.text)
+        })
+        for source in meta {
+            all.Add(",")
+            all.Add(source)
+        }
+        all.Add("]")
+        const tree = jsontree.Parse(all.Take()) else reason {
+            return .Err(reason)
+        }
+        // The outermost value is read last, so it has the highest number.
+        const count = tree.Root().Number() + 1
+        var reader = newReader($tree, count)
+        self.sources.Each(fn(at usize, source source) void capture(&reader) {
+            reader.start(at + 1, source.address)
+        })
+        reader.start(0, "json-schema:///")
+        var at = self.sources.Len() + 1
+        for source in meta {
+            reader.start(at, "https://json-schema.org/")
+            at += 1
+        }
+        reader.follow()
+        if reader.wrong != "" return .Err(text.Copy(reader.wrong))
+        const usual = vocabularyOf(reader)
+        if usual.unknown != "" {
+            return .Err("no such kind of schema: " + usual.unknown)
+        }
+        const formats = self.formats || usual.formats
+        const out = finished($reader, usual.asserts, formats)
+        var checked usize = 0
+        while checked <= self.sources.Len() {
+            const reason = selfCheck(out, checked)
+            if reason != "" return .Err(reason)
+            checked += 1
+        }
+        .Ok(out)
+    }
+}
+
+methods reader {
+    // Reads the schema at a place of the list.
+    fn start(&self, place usize, address String) void {
+        const node = self.tree.Item(self.tree.Root(), place) else {
+            return
+        }
+        const resource = self.resource(address, node)
+        self.schema(node, resource)
+    }
+}
+
+fn finished($reader reader, asserts bool, formats bool) Schema {
+    const root = reader.tree.Item(reader.tree.Root(), 0) else {
+        panic("schema is missing")
+    }
+    const reader {
+        tree nodes starts rules links resources patterns bases places dynamic
+        regexes waiting wrong
+    } = reader
+    var tracks = false
+    var at usize = 0
+    while at < rules.Len() {
+        const count = usize.From(rules.At(at))
+        if count > 0 && rules.At(at + count * 2 - 1) >= 35 {
+            tracks = true
+        }
+        at += count * 2 + 1
+    }
+    Schema {
+        tree = tree
+        nodes = nodes
+        starts = starts
+        rules = rules
+        links = links
+        resources = resources
+        patterns = patterns
+        dynamic = dynamic
+        regexes = regexes
+        root = root
+        tracks = tracks
+        asserts = asserts
+        formats = formats
+    }
+}
+
+struct vocabulary {
+    asserts bool
+    formats bool
+    unknown String
+}
+
+// Finds out which keywords count, from the schema that the root names as its
+// own.
+fn vocabularyOf(reader reader) vocabulary {
+    var out = vocabulary { asserts = true formats = false unknown = "" }
+    const root = itemOf(reader.tree, reader.tree.Root(), 0)
+    const name = reader.string(root, "$schema") else {
+        return out
+    }
+    const place = reader.places.At(partBefore(name), same) else {
+        out.unknown = name
+        return out
+    }
+    const node = reader.nodes.At(place, sameNode) else {
+        return out
+    }
+    const list = reader.tree.Field(node, "$vocabulary") else {
+        return out
+    }
+    const start = "https://json-schema.org/draft/2020-12/vocab/"
+    const validation = reader.tree.Field(list, start + "validation")
+    const formats = reader.tree.Field(list, start + "format-assertion")
+    out.asserts = validation.IsSome()
+    out.formats = formats.IsSome()
+    out
+}
+
+// Checks one of the schemas with the schema of schemas, which is the last one
+// of the list. Returns what is wrong first.
+fn selfCheck(schema Schema, place usize) String {
+    const root = schema.tree.Root()
+    const meta = itemOf(schema.tree, root, schema.tree.Len(root) - 1)
+    const mine = itemOf(schema.tree, root, place)
+    var run = newRun(false, true, false)
+    if run.check(schema, meta, schema.tree, mine, "") return ""
+    var out = ""
+    run.problems.Each(fn(at usize, problem Problem) void capture(&out) {
+        if out == "" {
+            out = "schema at \"" + problem.Place + "\": " + problem.Reason
+        }
+    })
+    out
+}
+
+// Makes a set without schemas.
+fn NewSet() Set {
+    Set { sources = vec.New<source>() formats = false }
+}
+
+// Reads a schema that refers to no others.
+fn Compile(schema String) Result<Schema, String> {
+    NewSet().Compile(schema)
+}

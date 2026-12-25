@@ -1,0 +1,137 @@
+package jsonschema
+
+// The schemas that describe schemas, as json-schema.org publishes them.
+// `gen/main.py` writes this file.
+fn metaSchemas() [8]String {
+    [
+        "{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\"," +
+        "\"$id\":\"https://json-schema.org/draft/2020-12/meta/applicato" +
+        "r\",\"$dynamicAnchor\":\"meta\",\"title\":\"Applicator vocabul" +
+        "ary meta-schema\",\"type\":[\"object\",\"boolean\"],\"properti" +
+        "es\":{\"prefixItems\":{\"$ref\":\"#/$defs/schemaArray\"},\"ite" +
+        "ms\":{\"$dynamicRef\":\"#meta\"},\"contains\":{\"$dynamicRef\"" +
+        ":\"#meta\"},\"additionalProperties\":{\"$dynamicRef\":\"#meta" +
+        "\"},\"properties\":{\"type\":\"object\",\"additionalProperties" +
+        "\":{\"$dynamicRef\":\"#meta\"},\"default\":{}},\"patternProper" +
+        "ties\":{\"type\":\"object\",\"additionalProperties\":{\"$dynam" +
+        "icRef\":\"#meta\"},\"propertyNames\":{\"format\":\"regex\"},\"" +
+        "default\":{}},\"dependentSchemas\":{\"type\":\"object\",\"addi" +
+        "tionalProperties\":{\"$dynamicRef\":\"#meta\"},\"default\":{}}" +
+        ",\"propertyNames\":{\"$dynamicRef\":\"#meta\"},\"if\":{\"$dyna" +
+        "micRef\":\"#meta\"},\"then\":{\"$dynamicRef\":\"#meta\"},\"els" +
+        "e\":{\"$dynamicRef\":\"#meta\"},\"allOf\":{\"$ref\":\"#/$defs/" +
+        "schemaArray\"},\"anyOf\":{\"$ref\":\"#/$defs/schemaArray\"},\"" +
+        "oneOf\":{\"$ref\":\"#/$defs/schemaArray\"},\"not\":{\"$dynamic" +
+        "Ref\":\"#meta\"}},\"$defs\":{\"schemaArray\":{\"type\":\"array" +
+        "\",\"minItems\":1,\"items\":{\"$dynamicRef\":\"#meta\"}}}}",
+        "{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\"," +
+        "\"$id\":\"https://json-schema.org/draft/2020-12/meta/content\"" +
+        ",\"$dynamicAnchor\":\"meta\",\"title\":\"Content vocabulary me" +
+        "ta-schema\",\"type\":[\"object\",\"boolean\"],\"properties\":{" +
+        "\"contentEncoding\":{\"type\":\"string\"},\"contentMediaType\"" +
+        ":{\"type\":\"string\"},\"contentSchema\":{\"$dynamicRef\":\"#m" +
+        "eta\"}}}",
+        "{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\"," +
+        "\"$id\":\"https://json-schema.org/draft/2020-12/meta/core\",\"" +
+        "$dynamicAnchor\":\"meta\",\"title\":\"Core vocabulary meta-sch" +
+        "ema\",\"type\":[\"object\",\"boolean\"],\"properties\":{\"$id" +
+        "\":{\"$ref\":\"#/$defs/uriReferenceString\",\"$comment\":\"Non" +
+        "-empty fragments not allowed.\",\"pattern\":\"^[^#]*#?$\"},\"$" +
+        "schema\":{\"$ref\":\"#/$defs/uriString\"},\"$ref\":{\"$ref\":" +
+        "\"#/$defs/uriReferenceString\"},\"$anchor\":{\"$ref\":\"#/$def" +
+        "s/anchorString\"},\"$dynamicRef\":{\"$ref\":\"#/$defs/uriRefer" +
+        "enceString\"},\"$dynamicAnchor\":{\"$ref\":\"#/$defs/anchorStr" +
+        "ing\"},\"$vocabulary\":{\"type\":\"object\",\"propertyNames\":" +
+        "{\"$ref\":\"#/$defs/uriString\"},\"additionalProperties\":{\"t" +
+        "ype\":\"boolean\"}},\"$comment\":{\"type\":\"string\"},\"$defs" +
+        "\":{\"type\":\"object\",\"additionalProperties\":{\"$dynamicRe" +
+        "f\":\"#meta\"}}},\"$defs\":{\"anchorString\":{\"type\":\"strin" +
+        "g\",\"pattern\":\"^[A-Za-z_][-A-Za-z0-9._]*$\"},\"uriString\":" +
+        "{\"type\":\"string\",\"format\":\"uri\"},\"uriReferenceString" +
+        "\":{\"type\":\"string\",\"format\":\"uri-reference\"}}}",
+        "{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\"," +
+        "\"$id\":\"https://json-schema.org/draft/2020-12/meta/format-an" +
+        "notation\",\"$dynamicAnchor\":\"meta\",\"title\":\"Format voca" +
+        "bulary meta-schema for annotation results\",\"type\":[\"object" +
+        "\",\"boolean\"],\"properties\":{\"format\":{\"type\":\"string" +
+        "\"}}}",
+        "{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\"," +
+        "\"$id\":\"https://json-schema.org/draft/2020-12/meta/meta-data" +
+        "\",\"$dynamicAnchor\":\"meta\",\"title\":\"Meta-data vocabular" +
+        "y meta-schema\",\"type\":[\"object\",\"boolean\"],\"properties" +
+        "\":{\"title\":{\"type\":\"string\"},\"description\":{\"type\":" +
+        "\"string\"},\"default\":true,\"deprecated\":{\"type\":\"boolea" +
+        "n\",\"default\":false},\"readOnly\":{\"type\":\"boolean\",\"de" +
+        "fault\":false},\"writeOnly\":{\"type\":\"boolean\",\"default\"" +
+        ":false},\"examples\":{\"type\":\"array\",\"items\":true}}}",
+        "{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\"," +
+        "\"$id\":\"https://json-schema.org/draft/2020-12/meta/unevaluat" +
+        "ed\",\"$dynamicAnchor\":\"meta\",\"title\":\"Unevaluated appli" +
+        "cator vocabulary meta-schema\",\"type\":[\"object\",\"boolean" +
+        "\"],\"properties\":{\"unevaluatedItems\":{\"$dynamicRef\":\"#m" +
+        "eta\"},\"unevaluatedProperties\":{\"$dynamicRef\":\"#meta\"}}}",
+        "{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\"," +
+        "\"$id\":\"https://json-schema.org/draft/2020-12/meta/validatio" +
+        "n\",\"$dynamicAnchor\":\"meta\",\"title\":\"Validation vocabul" +
+        "ary meta-schema\",\"type\":[\"object\",\"boolean\"],\"properti" +
+        "es\":{\"type\":{\"anyOf\":[{\"$ref\":\"#/$defs/simpleTypes\"}," +
+        "{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/simpleTypes" +
+        "\"},\"minItems\":1,\"uniqueItems\":true}]},\"const\":true,\"en" +
+        "um\":{\"type\":\"array\",\"items\":true},\"multipleOf\":{\"typ" +
+        "e\":\"number\",\"exclusiveMinimum\":0},\"maximum\":{\"type\":" +
+        "\"number\"},\"exclusiveMaximum\":{\"type\":\"number\"},\"minim" +
+        "um\":{\"type\":\"number\"},\"exclusiveMinimum\":{\"type\":\"nu" +
+        "mber\"},\"maxLength\":{\"$ref\":\"#/$defs/nonNegativeInteger\"" +
+        "},\"minLength\":{\"$ref\":\"#/$defs/nonNegativeIntegerDefault0" +
+        "\"},\"pattern\":{\"type\":\"string\",\"format\":\"regex\"},\"m" +
+        "axItems\":{\"$ref\":\"#/$defs/nonNegativeInteger\"},\"minItems" +
+        "\":{\"$ref\":\"#/$defs/nonNegativeIntegerDefault0\"},\"uniqueI" +
+        "tems\":{\"type\":\"boolean\",\"default\":false},\"maxContains" +
+        "\":{\"$ref\":\"#/$defs/nonNegativeInteger\"},\"minContains\":{" +
+        "\"$ref\":\"#/$defs/nonNegativeInteger\",\"default\":1},\"maxPr" +
+        "operties\":{\"$ref\":\"#/$defs/nonNegativeInteger\"},\"minProp" +
+        "erties\":{\"$ref\":\"#/$defs/nonNegativeIntegerDefault0\"},\"r" +
+        "equired\":{\"$ref\":\"#/$defs/stringArray\"},\"dependentRequir" +
+        "ed\":{\"type\":\"object\",\"additionalProperties\":{\"$ref\":" +
+        "\"#/$defs/stringArray\"}}},\"$defs\":{\"nonNegativeInteger\":{" +
+        "\"type\":\"integer\",\"minimum\":0},\"nonNegativeIntegerDefaul" +
+        "t0\":{\"$ref\":\"#/$defs/nonNegativeInteger\",\"default\":0}," +
+        "\"simpleTypes\":{\"enum\":[\"array\",\"boolean\",\"integer\"," +
+        "\"null\",\"number\",\"object\",\"string\"]},\"stringArray\":{" +
+        "\"type\":\"array\",\"items\":{\"type\":\"string\"},\"uniqueIte" +
+        "ms\":true,\"default\":[]}}}",
+        "{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\"," +
+        "\"$id\":\"https://json-schema.org/draft/2020-12/schema\",\"$vo" +
+        "cabulary\":{\"https://json-schema.org/draft/2020-12/vocab/core" +
+        "\":true,\"https://json-schema.org/draft/2020-12/vocab/applicat" +
+        "or\":true,\"https://json-schema.org/draft/2020-12/vocab/uneval" +
+        "uated\":true,\"https://json-schema.org/draft/2020-12/vocab/val" +
+        "idation\":true,\"https://json-schema.org/draft/2020-12/vocab/m" +
+        "eta-data\":true,\"https://json-schema.org/draft/2020-12/vocab/" +
+        "format-annotation\":true,\"https://json-schema.org/draft/2020-" +
+        "12/vocab/content\":true},\"$dynamicAnchor\":\"meta\",\"title\"" +
+        ":\"Core and Validation specifications meta-schema\",\"allOf\":" +
+        "[{\"$ref\":\"meta/core\"},{\"$ref\":\"meta/applicator\"},{\"$r" +
+        "ef\":\"meta/unevaluated\"},{\"$ref\":\"meta/validation\"},{\"$" +
+        "ref\":\"meta/meta-data\"},{\"$ref\":\"meta/format-annotation\"" +
+        "},{\"$ref\":\"meta/content\"}],\"type\":[\"object\",\"boolean" +
+        "\"],\"$comment\":\"This meta-schema also defines keywords that" +
+        " have appeared in previous drafts in order to prevent incompat" +
+        "ible extensions as they remain in common use.\",\"properties\"" +
+        ":{\"definitions\":{\"$comment\":\"\\\"definitions\\\" has been" +
+        " replaced by \\\"$defs\\\".\",\"type\":\"object\",\"additional" +
+        "Properties\":{\"$dynamicRef\":\"#meta\"},\"deprecated\":true," +
+        "\"default\":{}},\"dependencies\":{\"$comment\":\"\\\"dependenc" +
+        "ies\\\" has been split and replaced by \\\"dependentSchemas\\" +
+        "\" and \\\"dependentRequired\\\" in order to serve their diffe" +
+        "ring semantics.\",\"type\":\"object\",\"additionalProperties\"" +
+        ":{\"anyOf\":[{\"$dynamicRef\":\"#meta\"},{\"$ref\":\"meta/vali" +
+        "dation#/$defs/stringArray\"}]},\"deprecated\":true,\"default\"" +
+        ":{}},\"$recursiveAnchor\":{\"$comment\":\"\\\"$recursiveAnchor" +
+        "\\\" has been replaced by \\\"$dynamicAnchor\\\".\",\"$ref\":" +
+        "\"meta/core#/$defs/anchorString\",\"deprecated\":true},\"$recu" +
+        "rsiveRef\":{\"$comment\":\"\\\"$recursiveRef\\\" has been repl" +
+        "aced by \\\"$dynamicRef\\\".\",\"$ref\":\"meta/core#/$defs/uri" +
+        "ReferenceString\",\"deprecated\":true}}}"
+    ]
+}

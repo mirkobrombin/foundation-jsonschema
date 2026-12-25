@@ -1,0 +1,177 @@
+package jsonschema
+
+import jsontree
+import std.fs
+import std.text
+
+fn parsed(source String) jsontree.Document {
+    const out = jsontree.Parse(source) else reason {
+        panic(source + ": " + reason)
+    }
+    out
+}
+
+// Runs one case of the suite and returns the values it is wrong about.
+fn wrongIn(suite jsontree.Document, item jsontree.Node) String {
+    const name = stringOf(suite.AsString(itemOf(suite, item, 0)))
+    var set = NewSet()
+    if boolOf(suite.AsBool(itemOf(suite, item, 1))) {
+        set.CheckFormats()
+    }
+    suite.EachField(
+        itemOf(suite, item, 3),
+        fn(address String, schema jsontree.Node) void capture(suite, &set) {
+            const source = suite.TextOf(schema)
+            set.Add(address, source) else reason {
+                panic(address + ": " + reason)
+            }
+        }
+    )
+    const source = suite.TextOf(itemOf(suite, item, 2))
+    const schema = set.Compile(source) else reason {
+        return name + ": " + reason + "\n"
+    }
+    const values = itemOf(suite, item, 4)
+    var out = ""
+    var at usize = 0
+    while at < suite.Len(values) {
+        const value = itemOf(suite, values, at)
+        const document = parsed(suite.TextOf(itemOf(suite, value, 1)))
+        const right = boolOf(suite.AsBool(itemOf(suite, value, 2)))
+        const problems = schema.Check(document)
+        if schema.IsValid(document) != right || problems.IsEmpty() != right {
+            out += name + ": " +
+                stringOf(suite.AsString(itemOf(suite, value, 0))) + "\n"
+        }
+        at += 1
+    }
+    out
+}
+
+test "the official suite" {
+    const source = fs.ReadTextSync("testdata/suite.json", 1048576) else {
+        panic("cannot read the suite")
+    }
+    const suite = parsed(source)
+    var wrong = ""
+    var at usize = 0
+    while at < suite.Len(suite.Root()) {
+        wrong += wrongIn(suite, itemOf(suite, suite.Root(), at))
+        at += 1
+    }
+    if wrong != "" {
+        panic(wrong)
+    }
+}
+
+fn compiled(source String) Schema {
+    const out = Compile(source) else reason {
+        panic(source + ": " + reason)
+    }
+    out
+}
+
+fn listed(schema Schema, document String) String {
+    const problems = schema.Check(parsed(document))
+    var out = ""
+    problems.Each(fn(at usize, problem Problem) void capture(&out) {
+        out += problem.Place + " " + problem.Rule + ": " + problem.Reason +
+            "\n"
+    })
+    out
+}
+
+test "every problem is listed with its place" {
+    const schema = compiled(
+        "{\"type\":\"object\",\"required\":[\"name\",\"age\",\"x\"]," +
+        "\"properties\":{\"name\":{\"type\":\"string\",\"minLength\":2}," +
+        "\"age\":{\"type\":\"integer\",\"maximum\":150}," +
+        "\"a/b~\":{\"items\":{\"enum\":[1,\"q\"]}},\"x\":true}," +
+        "\"additionalProperties\":false}"
+    )
+    const got = listed(
+        schema,
+        "{\"name\":\"é\",\"age\":151.5,\"a/b~\":[1,\"q\",2],\"z\":0}"
+    )
+    const want = " required: misses \"x\"\n" +
+        "/name minLength: is shorter than 2 signs\n" +
+        "/age type: is of type number and not integer\n" +
+        "/age maximum: is more than 150\n" +
+        "/a~1b~0/2 enum: is none of the values that are allowed\n" +
+        "/z additionalProperties: is not expected here\n"
+    if got != want {
+        panic(got)
+    }
+    expect(listed(schema, "{\"name\":\"ab\",\"age\":3.0,\"x\":0}") == "")
+}
+
+fn refused(source String) String {
+    match Compile(source) {
+        Ok(schema): panic("took " + source)
+        Err(reason): reason
+    }
+}
+
+test "schemas that are wrong are refused" {
+    expect(text.Contains(refused("{\"type\":\"text\"}"), "/type"))
+    expect(text.Contains(refused("{\"$ref\":\"#/x\"}"), "nothing is at"))
+    expect(text.Contains(refused("{\"$ref\":\"http://a/b\"}"), "http://a/b"))
+    expect(text.Contains(refused("{\"pattern\":\"(\"}"), "expression"))
+    expect(text.Contains(refused("{"), "line"))
+    expect(text.Contains(refused("{\"items\":[{}]}"), "schema"))
+    expect(text.Contains(refused("{\"multipleOf\":0}"), "multipleOf"))
+    const older = "{\"$schema\":\"http://json-schema.org/draft-07/schema#\"}"
+    expect(text.Contains(refused(older), "draft-07"))
+    expect(refused("3") != "" && refused("{\"properties\":{\"a\":1}}") != "")
+}
+
+test "schemas refer to others" {
+    var set = NewSet()
+    set.Add("https://x.org/user.json", "{\"type\":\"string\"}") else reason {
+        panic(reason)
+    }
+    const schema = set.Compile(
+        "{\"$id\":\"https://x.org/list.json\"," +
+        "\"items\":{\"$ref\":\"user.json\"}}"
+    ) else reason {
+        panic(reason)
+    }
+    expect(schema.IsValid(parsed("[\"a\"]")))
+    expect(!schema.IsValid(parsed("[1]")))
+    // Schemas in the set must be right too.
+    set.Add("https://x.org/bad.json", "{\"type\":1}") else reason {
+        panic(reason)
+    }
+    match set.Compile("true") {
+        Ok(taken): panic("took a wrong schema of the set")
+        Err(reason): expect(reason != "")
+    }
+}
+
+test "hostile schemas and documents end" {
+    // Each step would double the work.
+    const circle = compiled("{\"anyOf\":[{\"$ref\":\"#\"},{\"$ref\":\"#\"}]}")
+    expect(!circle.IsValid(parsed("1")))
+    expect(listed(circle, "1") != "")
+    const denied = compiled("{\"not\":{\"$ref\":\"#\"}}")
+    expect(!denied.IsValid(parsed("1")) && listed(denied, "1") != "")
+    var deep = ""
+    var end = ""
+    var level = 0
+    while level < 500 {
+        deep += "["
+        end += "]"
+        level += 1
+    }
+    const nested = compiled(
+        "{\"type\":\"array\",\"items\":{\"$ref\":\"#\"},\"uniqueItems\":true}"
+    )
+    expect(nested.IsValid(parsed(deep + end)))
+    expect(!nested.IsValid(parsed(deep + "1" + end)))
+    const even = compiled("{\"multipleOf\":2,\"minimum\":0}")
+    expect(!even.IsValid(parsed("1e999999999")))
+    expect(even.IsValid(parsed("123456789012345678901234567890")))
+    expect(!even.IsValid(parsed("123456789012345678901234567891")))
+    const tenth = compiled("{\"multipleOf\":0.1}")
+    expect(tenth.IsValid(parsed("0.3")) && !tenth.IsValid(parsed("0.35")))
+}
